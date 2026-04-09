@@ -10,3 +10,5 @@ eframe = "0.34.1"
 env_logger = { version = "*", features = ["auto-color", "humantime"] }
 log = "0.4.29"
 rfd = "0.17.2"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.9.8"

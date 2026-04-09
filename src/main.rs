@@ -1,9 +1,19 @@
 #[cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use eframe::egui::{self, IconData};
-use kpf_comic_reducer::YumanaApp;
+use kpf_comic_reducer::{YumanaApp, init_config};
+use log::{error, info};
 
 fn main() -> eframe::Result {
     env_logger::init();
+
+    match init_config() {
+        Ok(config) => {
+            info!("Config siap: {:?}", config);
+        }
+        Err(e) => {
+            error!("Error: {}", e);
+        }
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

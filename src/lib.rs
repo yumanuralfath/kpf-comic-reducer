@@ -2,6 +2,8 @@ use eframe::egui;
 mod core;
 mod ui;
 
+pub use core::init_config;
+
 #[derive(Default)]
 pub struct YumanaApp {
     pub dropped_files: Vec<egui::DroppedFile>,

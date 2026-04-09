@@ -19,3 +19,4 @@ pub fn show_open_file(ui: &mut egui::Ui, picked_paths: &mut Vec<String>) {
         });
     }
 }
+
