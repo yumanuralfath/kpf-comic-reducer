@@ -1,0 +1,12 @@
+[package]
+name = "kpf_comic_reducer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Yuma Nur Alfath <yuma@yumana.my.id"]
+
+[dependencies]
+eframe = "0.34.1"
+env_logger = { version = "*", features = ["auto-color", "humantime"] }
+log = "0.4.29"
+rfd = "0.17.2"
