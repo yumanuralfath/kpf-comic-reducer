@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Config {
     pub calibre_path: PathBuf,
 }
@@ -16,9 +16,11 @@ fn check_calibre_command() -> bool {
 }
 
 fn find_calibre_debug() -> Option<PathBuf> {
-    let paths = vec![
+    let paths = [
         "C:\\Program Files\\Calibre2\\calibre-debug.exe",
         "C:\\Program Files (x86)\\Calibre2\\calibre-debug.exe",
+        "/usr/bin/calibre-debug",
+        "/usr/local/bin/calibre-debug",
     ];
 
     for path in paths {
@@ -47,10 +49,8 @@ pub fn init_config() -> Result<Config, String> {
     if Path::new("config.toml").exists() {
         let config = load_config().map_err(|e| e.to_string())?;
 
-        if config.calibre_path.exists() {
+        if config.calibre_path.exists() || *config.calibre_path == *"calibre-debug" {
             return Ok(config);
-        } else {
-            println!("Config ada tapi path tidak valid, cari ulang...");
         }
     }
 
@@ -58,17 +58,15 @@ pub fn init_config() -> Result<Config, String> {
         let config = Config {
             calibre_path: PathBuf::from("calibre-debug"),
         };
-
         save_config(&config).map_err(|e| e.to_string())?;
         return Ok(config);
     }
 
     if let Some(path) = find_calibre_debug() {
         let config = Config { calibre_path: path };
-
         save_config(&config).map_err(|e| e.to_string())?;
         return Ok(config);
     }
 
-    Err("Calibre tidak ditemukan".into())
+    Err("Calibre tidak ditemukan. Install Calibre terlebih dahulu.".into())
 }

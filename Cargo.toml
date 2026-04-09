@@ -7,8 +7,16 @@ authors = ["Yuma Nur Alfath <yuma@yumana.my.id"]
 
 [dependencies]
 eframe = "0.34.1"
+egui = "0.34.1"
 env_logger = { version = "*", features = ["auto-color", "humantime"] }
 log = "0.4.29"
 rfd = "0.17.2"
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.9.8"
+
+# Pipeline dependencies
+zip = "2.2"
+image = { version = "0.25", features = ["jpeg"] }
+walkdir = "2"
+rayon = "1.10"
+crossbeam-channel = "0.5"

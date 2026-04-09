@@ -1,4 +1,2 @@
 mod calibre_checked;
-
-pub use calibre_checked::init_config;
-
+pub use calibre_checked::{Config, init_config};
