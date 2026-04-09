@@ -1,16 +1,21 @@
 use eframe::egui;
 
-/// Show file picker with show path
-pub fn show_open_file(ui: &mut egui::Ui, picked_path: &mut Option<String>) {
+/// Show file picker — support multiple files
+pub fn show_open_file(ui: &mut egui::Ui, picked_paths: &mut Vec<String>) {
     ui.horizontal(|ui| {
         if ui.button("📂 Open file…").clicked()
-            && let Some(path) = rfd::FileDialog::new().pick_file()
+            && let Some(paths) = rfd::FileDialog::new().pick_files()
         {
-            *picked_path = Some(path.display().to_string());
-        }
-        if let Some(path) = picked_path.as_deref() {
-            ui.label("Picked:");
-            ui.monospace(path);
+            *picked_paths = paths.iter().map(|p| p.display().to_string()).collect();
         }
     });
+
+    if !picked_paths.is_empty() {
+        ui.group(|ui| {
+            ui.label("Picked files:");
+            for path in picked_paths.iter() {
+                ui.monospace(path);
+            }
+        });
+    }
 }

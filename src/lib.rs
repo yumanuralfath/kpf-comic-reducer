@@ -5,7 +5,7 @@ mod ui;
 #[derive(Default)]
 pub struct YumanaApp {
     pub dropped_files: Vec<egui::DroppedFile>,
-    pub picked_path: Option<String>,
+    pub picked_path: Vec<String>,
 }
 
 impl eframe::App for YumanaApp {
