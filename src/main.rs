@@ -1,7 +1,6 @@
+#[cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use eframe::egui::{self, IconData};
 use kpf_comic_reducer::YumanaApp;
-
-#[cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> eframe::Result {
     env_logger::init();
@@ -19,6 +18,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "KPF Comic Reducer",
         options,
-        Box::new(|_cc| Ok(Box::<app::YumanaApp>::default())),
+        Box::new(|_cc| Ok(Box::<YumanaApp>::default())),
     )
 }
