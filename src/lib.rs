@@ -7,31 +7,23 @@ mod ui;
 
 use core::Config;
 pub use core::init_config;
+pub use pipeline::compress_image;
 use pipeline::{FileStatus, ProgressEvent, make_channel, run_pipeline};
 use ui::file_list::FileEntry;
 use ui::{FileListPanel, show_drop_overlay};
 
-// ── App state ─────────────────────────────────────────────────────────────────
-
 pub struct YumanaApp {
-    // Daftar file yang dipilih / di-drop
     entries: Vec<FileEntry>,
-
-    // Channel dari pipeline thread
     rx: Option<crossbeam_channel::Receiver<ProgressEvent>>,
-
-    // Apakah pipeline sedang berjalan
     is_running: bool,
-
-    // Config (calibre path)
     config: Option<Config>,
     config_error: Option<String>,
-
-    // Setting kualitas JPEG (50–95)
     quality: u8,
-
-    // Pesan error umum
     last_error: Option<String>,
+
+    // Panel log
+    log_messages: Vec<String>,
+    show_log: bool,
 }
 
 impl Default for YumanaApp {
@@ -49,21 +41,21 @@ impl Default for YumanaApp {
             config_error,
             quality: 75,
             last_error: None,
+            log_messages: Vec::new(),
+            show_log: false,
         }
     }
 }
 
 impl eframe::App for YumanaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Terima update dari pipeline thread
         self.poll_progress();
 
-        // Request repaint terus kalau ada yang berjalan
         if self.is_running {
             ui.ctx().request_repaint();
         }
 
-        // Kumpulkan drop events
+        // Drop files
         ui.input(|i| {
             if !i.raw.dropped_files.is_empty() {
                 for f in &i.raw.dropped_files {
@@ -74,11 +66,9 @@ impl eframe::App for YumanaApp {
             }
         });
 
-        // Render UI
         self.render_top_bar(ui);
         self.render_main(ui);
 
-        // Overlay drag
         show_drop_overlay(ui.ctx());
     }
 }
@@ -87,12 +77,22 @@ impl YumanaApp {
     fn poll_progress(&mut self) {
         if let Some(rx) = &self.rx {
             while let Ok(event) = rx.try_recv() {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.path == event.path) {
-                    entry.status = event.status;
+                match event {
+                    ProgressEvent::Status { path, status } => {
+                        if let Some(entry) = self.entries.iter_mut().find(|e| e.path == path) {
+                            entry.status = status;
+                        }
+                    }
+                    ProgressEvent::Log(msg) => {
+                        self.log_messages.push(msg);
+                        // Batasi jumlah log agar tidak membengkak
+                        if self.log_messages.len() > 1000 {
+                            self.log_messages.drain(0..500);
+                        }
+                    }
                 }
             }
 
-            // Cek apakah semua selesai
             if self.entries.iter().all(|e| e.status.is_finished()) {
                 self.is_running = false;
             }
@@ -100,11 +100,9 @@ impl YumanaApp {
     }
 
     fn add_file(&mut self, path: PathBuf) {
-        // Jangan duplikat
         if self.entries.iter().any(|e| e.path == path) {
             return;
         }
-        // Hanya terima .kpf
         if path.extension().and_then(|e| e.to_str()) == Some("kpf") {
             self.entries.push(FileEntry::new(path));
         }
@@ -122,7 +120,6 @@ impl YumanaApp {
             }
         };
 
-        // Reset status queued
         for entry in &mut self.entries {
             if entry.status.is_finished() {
                 // biarkan yang sudah selesai
@@ -146,6 +143,7 @@ impl YumanaApp {
         self.rx = Some(rx);
         self.is_running = true;
         self.last_error = None;
+        self.log_messages.clear(); // opsional: clear log setiap mulai baru
 
         run_pipeline(pending, self.quality, tx, config.calibre_path);
     }
@@ -161,7 +159,6 @@ impl YumanaApp {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
 
-                    // Logo/title
                     ui.label(
                         RichText::new("KPF")
                             .size(20.0)
@@ -178,7 +175,6 @@ impl YumanaApp {
                     ui.separator();
                     ui.add_space(16.0);
 
-                    // Tombol open file
                     if ui
                         .add_enabled(
                             !self.is_running,
@@ -194,7 +190,6 @@ impl YumanaApp {
                         }
                     }
 
-                    // Tombol clear
                     if !self.entries.is_empty()
                         && !self.is_running
                         && ui
@@ -208,10 +203,19 @@ impl YumanaApp {
                         self.entries.clear();
                     }
 
+                    // Toggle log
+                    let log_btn_text = if self.show_log {
+                        "📋 Log (sembunyikan)"
+                    } else {
+                        "📋 Log"
+                    };
+                    if ui.button(RichText::new(log_btn_text).size(13.0)).clicked() {
+                        self.show_log = !self.show_log;
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
 
-                        // Quality slider
                         ui.label(
                             RichText::new(format!("Kualitas: {}%", self.quality))
                                 .size(12.0)
@@ -228,7 +232,44 @@ impl YumanaApp {
     }
 
     fn render_main(&mut self, ui: &mut egui::Ui) {
-        // Bottom bar — tombol proses
+        // Panel log (kanan)
+        if self.show_log {
+            egui::Panel::right("log_panel")
+                .default_size(320.0)
+                .resizable(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_premultiplied(18, 18, 30, 255))
+                        .inner_margin(egui::Margin::same(8)),
+                )
+                .show_inside(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading(
+                            RichText::new("Log Proses")
+                                .size(14.0)
+                                .color(Color32::from_gray(220)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("🗑 Bersihkan").clicked() {
+                                self.log_messages.clear();
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for msg in &self.log_messages {
+                                ui.label(
+                                    RichText::new(msg).size(12.0).color(Color32::from_gray(200)),
+                                );
+                            }
+                        });
+                });
+        }
+
+        // Bottom bar – tombol proses
         egui::Panel::bottom("bottom_bar")
             .exact_size(56.0)
             .frame(
@@ -242,7 +283,7 @@ impl YumanaApp {
                 });
             });
 
-        // Area tengah — daftar file
+        // Area tengah – daftar file
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -250,7 +291,6 @@ impl YumanaApp {
                     .inner_margin(egui::Margin::same(12)),
             )
             .show_inside(ui, |ui| {
-                // Warning calibre
                 if let Some(err) = &self.config_error.clone() {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -262,7 +302,6 @@ impl YumanaApp {
                     ui.add_space(6.0);
                 }
 
-                // Error umum
                 if let Some(err) = &self.last_error.clone() {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -283,7 +322,6 @@ impl YumanaApp {
 
     fn render_bottom_content(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            // Statistik
             let total = self.entries.len();
             let done = self
                 .entries

@@ -62,11 +62,9 @@ impl FileListPanel {
 
             // Baris atas: nama file + status label
             ui.horizontal(|ui| {
-                // Ikon status
                 let icon = status_icon(&entry.status);
                 ui.label(RichText::new(icon).size(14.0).color(status_color));
 
-                // Nama file
                 ui.label(
                     RichText::new(entry.filename())
                         .size(13.0)
@@ -82,37 +80,48 @@ impl FileListPanel {
                 });
             });
 
-            // Progress bar
             let progress = entry.status.progress();
             if progress > 0.0 && !matches!(entry.status, FileStatus::Error(_)) {
                 ui.add_space(4.0);
-                let bar_rect = ui.available_rect_before_wrap();
-                let bar_height = 3.0;
-                let bar_rect = egui::Rect::from_min_size(
-                    bar_rect.min,
-                    egui::vec2(bar_rect.width(), bar_height),
-                );
+                ui.horizontal(|ui| {
+                    // Progress bar
+                    let bar_rect = ui.available_rect_before_wrap();
+                    let bar_height = 3.0;
+                    let bar_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        egui::vec2(bar_rect.width() - 50.0, bar_height), // sisakan ruang untuk label
+                    );
 
-                // Background track
-                ui.painter().rect_filled(
-                    bar_rect,
-                    1.5,
-                    Color32::from_rgba_premultiplied(255, 255, 255, 20),
-                );
+                    // Background track
+                    ui.painter().rect_filled(
+                        bar_rect,
+                        1.5,
+                        Color32::from_rgba_premultiplied(255, 255, 255, 20),
+                    );
 
-                // Fill
-                let fill_rect = egui::Rect::from_min_size(
-                    bar_rect.min,
-                    egui::vec2(bar_rect.width() * progress, bar_height),
-                );
-                let fill_color = if matches!(entry.status, FileStatus::Done) {
-                    Color32::from_rgb(80, 200, 120)
-                } else {
-                    Color32::from_rgb(80, 140, 255)
-                };
-                ui.painter().rect_filled(fill_rect, 1.5, fill_color);
+                    // Fill
+                    let fill_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        egui::vec2(bar_rect.width() * progress, bar_height),
+                    );
+                    let fill_color = if matches!(entry.status, FileStatus::Done) {
+                        Color32::from_rgb(80, 200, 120)
+                    } else {
+                        Color32::from_rgb(80, 140, 255)
+                    };
+                    ui.painter().rect_filled(fill_rect, 1.5, fill_color);
 
-                ui.advance_cursor_after_rect(bar_rect);
+                    ui.advance_cursor_after_rect(bar_rect);
+
+                    // Label persentase
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.0}%", progress * 100.0))
+                                .size(11.0)
+                                .color(Color32::from_gray(180)),
+                        );
+                    });
+                });
             }
         });
     }

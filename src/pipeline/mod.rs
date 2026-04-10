@@ -1,15 +1,19 @@
 use crossbeam_channel::{Receiver, Sender};
 use image::ImageFormat;
-use std::{
-    fs,
-    io::{BufWriter, Read, Write},
-    path::{Path, PathBuf},
-    thread,
-};
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use rayon::prelude::*;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::Duration;
+use std::{fs, io};
 use walkdir::WalkDir;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-// ── Status per file ──────────────────────────────────────────────────────────
+// ─── Status per file ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileStatus {
@@ -61,15 +65,15 @@ impl FileStatus {
     }
 }
 
-// ── Progress events (dikirim dari thread ke UI) ───────────────────────────────
+// ─── Progress events (dikirim dari thread ke UI) ───────────────────────────────
 
 #[derive(Debug, Clone)]
-pub struct ProgressEvent {
-    pub path: PathBuf,
-    pub status: FileStatus,
+pub enum ProgressEvent {
+    Status { path: PathBuf, status: FileStatus },
+    Log(String),
 }
 
-// ── Entry point: jalankan pipeline untuk semua file ──────────────────────────
+// ─── Entry point: jalankan pipeline untuk semua file ──────────────────────────
 
 pub fn run_pipeline(
     files: Vec<PathBuf>,
@@ -84,17 +88,18 @@ pub fn run_pipeline(
     });
 }
 
-fn send(tx: &Sender<ProgressEvent>, path: &Path, status: FileStatus) {
-    let _ = tx.send(ProgressEvent {
+fn send_status(tx: &Sender<ProgressEvent>, path: &Path, status: FileStatus) {
+    let _ = tx.send(ProgressEvent::Status {
         path: path.to_path_buf(),
         status,
     });
 }
 
-fn process_single(kpf_path: &Path, quality: u8, tx: &Sender<ProgressEvent>, calibre_path: &Path) {
-    // ── 1. Ekstrak KPF ──
-    send(tx, kpf_path, FileStatus::Extracting);
+fn send_log(tx: &Sender<ProgressEvent>, msg: impl Into<String>) {
+    let _ = tx.send(ProgressEvent::Log(msg.into()));
+}
 
+fn process_single(kpf_path: &Path, quality: u8, tx: &Sender<ProgressEvent>, calibre_path: &Path) {
     let stem = kpf_path
         .file_stem()
         .unwrap_or_default()
@@ -103,26 +108,32 @@ fn process_single(kpf_path: &Path, quality: u8, tx: &Sender<ProgressEvent>, cali
     let parent = kpf_path.parent().unwrap_or(Path::new("."));
     let work_dir = parent.join(format!("__kpf_work_{stem}"));
 
+    send_log(tx, format!("Mulai proses: {}", kpf_path.display()));
+
+    // ── 1. Ekstrak KPF ──
+    send_status(tx, kpf_path, FileStatus::Extracting);
+    send_log(tx, format!("  Mengekstrak ke {:?}", work_dir));
+
     if let Err(e) = extract_kpf(kpf_path, &work_dir) {
-        send(tx, kpf_path, FileStatus::Error(e));
+        send_status(tx, kpf_path, FileStatus::Error(e.clone()));
+        send_log(tx, format!("  Gagal ekstrak: {e}"));
         return;
     }
 
     // ── 2. Temukan folder resources/res ──
     let res_dir = work_dir.join("resources").join("res");
     if !res_dir.exists() {
-        send(
-            tx,
-            kpf_path,
-            FileStatus::Error("Folder resources/res tidak ditemukan".into()),
-        );
+        let err = "Folder resources/res tidak ditemukan".to_string();
+        send_status(tx, kpf_path, FileStatus::Error(err.clone()));
+        send_log(tx, format!("  Error: {err}"));
         let _ = fs::remove_dir_all(&work_dir);
         return;
     }
 
     // ── 3. Hapus semua kecuali folder resources ──
     if let Err(e) = keep_only_resources(&work_dir) {
-        send(tx, kpf_path, FileStatus::Error(e));
+        send_status(tx, kpf_path, FileStatus::Error(e.clone()));
+        send_log(tx, format!("  Gagal membersihkan folder kerja: {e}"));
         let _ = fs::remove_dir_all(&work_dir);
         return;
     }
@@ -135,38 +146,67 @@ fn process_single(kpf_path: &Path, quality: u8, tx: &Sender<ProgressEvent>, cali
         .map(|e| e.path().to_path_buf())
         .collect();
 
-    let total = images.len() as u32;
+    let total_images = images.len() as u32;
+    send_log(tx, format!("  Ditemukan {} file gambar", total_images));
 
-    // ── 5. Kompres gambar satu per satu ──
-    for (i, img_path) in images.iter().enumerate() {
-        send(
-            tx,
-            kpf_path,
-            FileStatus::CompressingImages {
-                current: i as u32 + 1,
-                total,
-            },
-        );
-        if let Err(e) = compress_image(img_path, quality) {
-            // Log tapi lanjut saja, jangan batalkan seluruh file
-            log::warn!("Gagal kompres {:?}: {}", img_path, e);
-        }
+    if total_images > 0 {
+        // ── 5. Kompres gambar secara paralel dengan progress real‑time ──
+        let processed = Arc::new(AtomicU32::new(0));
+        let processed_clone = Arc::clone(&processed);
+        let tx_progress = tx.clone();
+        let kpf_path_clone = kpf_path.to_path_buf();
+        let total = total_images;
+
+        // Thread pengirim progress setiap 100 ms
+        let progress_handle = thread::spawn(move || {
+            while processed_clone.load(Ordering::Relaxed) < total {
+                let current = processed_clone.load(Ordering::Relaxed);
+                let _ = tx_progress.send(ProgressEvent::Status {
+                    path: kpf_path_clone.clone(),
+                    status: FileStatus::CompressingImages { current, total },
+                });
+                thread::sleep(Duration::from_millis(100));
+            }
+            // Kirim final setelah selesai
+            let _ = tx_progress.send(ProgressEvent::Status {
+                path: kpf_path_clone,
+                status: FileStatus::CompressingImages {
+                    current: total,
+                    total,
+                },
+            });
+        });
+
+        // Proses paralel
+        images.par_iter().for_each(|img_path| {
+            if let Err(e) = compress_image(img_path, quality) {
+                log::warn!("Gagal kompres {:?}: {}", img_path, e);
+                send_log(tx, format!("    ⚠ Gagal kompres {:?}: {}", img_path, e));
+            }
+            processed.fetch_add(1, Ordering::Relaxed);
+        });
+
+        progress_handle.join().unwrap();
     }
 
     // ── 6. Repack ke .kpf baru ──
-    send(tx, kpf_path, FileStatus::Repacking);
+    send_status(tx, kpf_path, FileStatus::Repacking);
+    send_log(tx, "  Mengemas ulang KPF...".to_string());
     let new_kpf = parent.join(format!("{stem}_compressed.kpf"));
     if let Err(e) = repack_to_kpf(&work_dir, &new_kpf) {
-        send(tx, kpf_path, FileStatus::Error(e));
+        send_status(tx, kpf_path, FileStatus::Error(e.clone()));
+        send_log(tx, format!("  Gagal mengemas ulang: {e}"));
         let _ = fs::remove_dir_all(&work_dir);
         return;
     }
 
     // ── 7. Jalankan calibre-debug ──
-    send(tx, kpf_path, FileStatus::Converting);
+    send_status(tx, kpf_path, FileStatus::Converting);
+    send_log(tx, "  Menjalankan calibre-debug...".to_string());
     let kfx_out = parent.join(format!("{stem}.kfx"));
     if let Err(e) = run_calibre(calibre_path, &new_kpf, &kfx_out) {
-        send(tx, kpf_path, FileStatus::Error(e));
+        send_status(tx, kpf_path, FileStatus::Error(e.clone()));
+        send_log(tx, format!("  Gagal konversi ke KFX: {e}"));
         let _ = fs::remove_dir_all(&work_dir);
         let _ = fs::remove_file(&new_kpf);
         return;
@@ -175,13 +215,13 @@ fn process_single(kpf_path: &Path, quality: u8, tx: &Sender<ProgressEvent>, cali
     // ── 8. Bersihkan file sementara ──
     let _ = fs::remove_dir_all(&work_dir);
     let _ = fs::remove_file(&new_kpf);
-    // Hapus KPF asli
     let _ = fs::remove_file(kpf_path);
 
-    send(tx, kpf_path, FileStatus::Done);
+    send_status(tx, kpf_path, FileStatus::Done);
+    send_log(tx, format!("  ✅ Selesai: {}", kfx_out.display()));
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 fn extract_kpf(kpf: &Path, dest: &Path) -> Result<(), String> {
     let file = fs::File::open(kpf).map_err(|e| e.to_string())?;
@@ -206,33 +246,36 @@ fn keep_only_resources(work_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn compress_image(path: &Path, quality: u8) -> Result<(), String> {
-    // Baca raw bytes — file tanpa extension tapi isinya JPEG
-    let mut bytes = Vec::new();
-    {
-        let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-        f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    }
+/// Kompres + resize gambar agar optimal untuk Kindle
+pub fn compress_image(path: &Path, quality: u8) -> Result<(), String> {
+    // 1. Baca file
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
 
-    // Deteksi format; kalau bukan gambar, skip saja
+    // 2. Deteksi format
     let format = image::guess_format(&bytes).unwrap_or(ImageFormat::Jpeg);
-    let img = match image::load_from_memory(&bytes) {
-        Ok(i) => i,
-        Err(_) => return Ok(()), // bukan gambar, lewati
-    };
-
-    // Encode ulang sebagai JPEG dengan quality yang dipilih
-    let file = fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut writer = BufWriter::new(file);
 
     match format {
         ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP => {
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality);
-            enc.encode_image(&img).map_err(|e| e.to_string())?;
+            // 3. Decode image
+            let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+
+            // 🔥 4. Resize ke resolusi Kindle (aspect ratio aman)
+            let max_width = 1200;
+            let max_height = 1600;
+
+            let resized = img.resize(max_width, max_height, FilterType::Lanczos3);
+
+            // 5. Encode ke JPEG
+            let mut out_buf = Cursor::new(Vec::new());
+
+            let mut encoder = JpegEncoder::new_with_quality(&mut out_buf, quality);
+            encoder.encode_image(&resized).map_err(|e| e.to_string())?;
+
+            // 6. Overwrite file
+            fs::write(path, out_buf.into_inner()).map_err(|e| e.to_string())?;
         }
         _ => {
-            // Format lain: tulis ulang apa adanya
-            writer.write_all(&bytes).map_err(|e| e.to_string())?;
+            // Format lain tidak diproses
         }
     }
 
@@ -263,9 +306,7 @@ fn repack_to_kpf(src_dir: &Path, dest_kpf: &Path) -> Result<(), String> {
             zip.start_file(&rel_str, options)
                 .map_err(|e| e.to_string())?;
             let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
-            let mut buf = Vec::new();
-            f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            zip.write_all(&buf).map_err(|e| e.to_string())?;
+            io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
         }
     }
 
@@ -295,8 +336,8 @@ fn run_calibre(calibre: &Path, input: &Path, output: &Path) -> Result<(), String
     }
 }
 
-// ── Public channel helper ─────────────────────────────────────────────────────
+// ─── Public channel helper (bounded untuk mencegah antrian tak terbatas) ─────
 
 pub fn make_channel() -> (Sender<ProgressEvent>, Receiver<ProgressEvent>) {
-    crossbeam_channel::unbounded()
+    crossbeam_channel::bounded(100) // Batasi buffer 100 event
 }
